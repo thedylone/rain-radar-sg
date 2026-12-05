@@ -9,6 +9,7 @@ The map is stacked exactly like the website: NEA's `base-853.png` base map, the 
 - Background refresh every 5 / 10 / 15 / 30 minutes (WorkManager)
 - App screen with past-hour playback, intensity legend, town-name toggle
 - Pinch, double-tap or +/− to zoom the map; drag to pan when zoomed
+- Weather header whose sky follows the actual weather (fair, clear night, cloudy, rain, thunderstorms, haze), from NEA's 2-hour forecast on [data.gov.sg](https://data.gov.sg/) plus rain on the latest radar frame near your location or pin
 - "Show my location" toggle (blue dot, foreground only) and a saved pin: long-press the map or tap "Pin my location". The pin can also be drawn on the widget
 
 ## Build

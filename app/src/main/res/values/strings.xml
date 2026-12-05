@@ -27,7 +27,7 @@
     <string name="min10">10 min</string>
     <string name="min15">15 min</string>
     <string name="min30">30 min</string>
-    <string name="credit">Radar images and map layers © Meteorological Service Singapore (NEA), from weather.gov.sg. This app is not affiliated with NEA. Refresh times may stretch when the phone is idle (Android battery saving); tap ↻ on the widget to update now.</string>
+    <string name="credit">Radar images and map layers © Meteorological Service Singapore (NEA), from weather.gov.sg. 2-hour forecast from NEA via data.gov.sg. This app is not affiliated with NEA. Refresh times may stretch when the phone is idle (Android battery saving); tap ↻ on the widget to update now.</string>
     <string name="play">Play past hour</string>
     <string name="reload">Reload</string>
     <string name="refresh">Refresh</string>
@@ -49,4 +49,15 @@
     <string name="location_off">Location is turned off on this phone</string>
     <string name="location_denied">Location permission is needed for this</string>
     <string name="outside_map">You\'re outside the radar map</string>
+    <string name="sky_checking">Checking the sky…</string>
+    <string name="sky_fair_day">Fair</string>
+    <string name="sky_fair_night">Clear night</string>
+    <string name="sky_cloudy">Cloudy</string>
+    <string name="sky_rain_near">Raining near you</string>
+    <string name="sky_rain_map">Rain on the radar</string>
+    <string name="sky_storm">Thunderstorms</string>
+    <string name="sky_haze">Hazy</string>
+    <string name="sky_detail">Next 2 h in %1$s: %2$s</string>
+    <string name="sky_detail_island">Next 2 h: %1$s</string>
+    <string name="sky_no_forecast">Forecast unavailable · going by the radar</string>
 </resources>
