@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.graphics.Bitmap
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
@@ -19,12 +20,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
-import com.google.android.material.appbar.AppBarLayout
+import androidx.core.widget.NestedScrollView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
@@ -36,6 +39,11 @@ import java.time.ZonedDateTime
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
+    private companion object {
+        /** How far around you rain on the radar counts as "near you". */
+        const val RAIN_RADIUS_M = 4_000.0
+    }
+
     private val io = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
 
@@ -47,6 +55,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: LinearProgressIndicator
     private lateinit var seek: Slider
     private lateinit var play: MaterialButton
+
+    // --- weather theme ---
+    private lateinit var sky: SkyView
+    private lateinit var skyIcon: android.widget.ImageView
+    private lateinit var skyTitle: android.widget.TextView
+    private lateinit var skyDetail: android.widget.TextView
+    private lateinit var scrim: View
+    private var forecast: Weather.Forecast? = null
+    private var forecastFailed = false
+    private var radarPixels: IntArray? = null // latest frame, ARGB
+    private var radarW = 0
+    private var radarH = 0
+    private var mood: Weather.Mood? = null
 
     private var frames: List<Radar.Frame> = emptyList()
     private var labelsBmp: Bitmap? = null
@@ -96,19 +117,39 @@ class MainActivity : AppCompatActivity() {
         seek = findViewById(R.id.seek)
         play = findViewById(R.id.play)
 
-        // Edge-to-edge: keep the app bar below the status bar and content above the nav bar.
-        val appbar = findViewById<AppBarLayout>(R.id.appbar)
+        sky = findViewById(R.id.sky)
+        skyIcon = findViewById(R.id.sky_icon)
+        skyTitle = findViewById(R.id.sky_title)
+        skyDetail = findViewById(R.id.sky_detail)
+        scrim = findViewById(R.id.status_scrim)
+        sky.fadeTo = MaterialColors.getColor(root, android.R.attr.colorBackground)
+        setMood(Weather.Mood(Weather.Sky.CLOUDY, Weather.isNight(ZonedDateTime.now(Radar.SGT)), null, null), animate = false)
+        // The sky is always fairly dark, so keep the status bar icons light.
+        WindowCompat.getInsetsController(window, root).isAppearanceLightStatusBars = false
+
+        // Edge-to-edge: the sky runs under the status bar; content stays above the nav bar.
+        val hero = findViewById<View>(R.id.hero)
+        val heroContent = findViewById<View>(R.id.hero_content)
         val content = findViewById<View>(R.id.content)
         val contentBottom = content.paddingBottom
+        val contentSide = content.paddingLeft
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            appbar.updatePadding(top = bars.top, left = bars.left, right = bars.right)
+            heroContent.updatePadding(top = bars.top, left = bars.left, right = bars.right)
             content.updatePadding(bottom = contentBottom + bars.bottom)
-            findViewById<View>(R.id.scroll).updatePadding(left = bars.left, right = bars.right)
+            content.updatePadding(left = contentSide + bars.left, right = contentSide + bars.right)
+            scrim.layoutParams = scrim.layoutParams.apply { height = bars.top }
             insets
         }
+        // Once the header scrolls under the status bar, fade in a strip of sky behind it.
+        findViewById<NestedScrollView>(R.id.scroll).setOnScrollChangeListener(NestedScrollView.OnScrollChangeListener { _, _, y, _, _ ->
+            val start = hero.height * 0.35f
+            scrim.alpha = ((y - start) / (hero.height * 0.25f)).coerceIn(0f, 1f)
+        })
 
-        findViewById<MaterialToolbar>(R.id.toolbar).setOnMenuItemClickListener {
+        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
+        toolbar.menu.findItem(R.id.action_refresh).iconTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt()) // sits on the sky
+        toolbar.setOnMenuItemClickListener {
             if (it.itemId == R.id.action_refresh) { load(); true } else false
         }
 
@@ -254,6 +295,8 @@ class MainActivity : AppCompatActivity() {
         progress.show()
         if (frames.isEmpty()) time.setText(R.string.loading)
         val ctx = applicationContext
+        // The 2-hour forecast comes from a different server, so fetch it alongside the radar.
+        val nextForecast = io.submit<Weather.Forecast?> { try { Weather.fetch() } catch (e: Exception) { null } }
         io.execute {
             val base = Radar.baseMap(ctx)
             val labels = Radar.labels(ctx)
@@ -264,7 +307,8 @@ class MainActivity : AppCompatActivity() {
             }
             val latest = try { Radar.fetchLatest() } catch (e: IOException) { null }
             if (latest == null) {
-                main.post { done(); failed() }
+                val fc = runCatching { nextForecast.get() }.getOrNull()
+                main.post { done(); failed(); onForecast(fc) }
                 return@execute
             }
             Updater.store(ctx, latest) // keep the widget in sync with what we show here
@@ -276,7 +320,13 @@ class MainActivity : AppCompatActivity() {
             }.mapNotNull { runCatching { it.get() }.getOrNull() }
             val all = past + latest
             all.forEach { it.bitmap } // decode off the main thread
+            val bmp = latest.bitmap
+            val pixels = IntArray(bmp.width * bmp.height).also { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
+            val fc = runCatching { nextForecast.get() }.getOrNull()
             main.post {
+                radarPixels = pixels
+                radarW = bmp.width
+                radarH = bmp.height
                 done()
                 frames = all
                 val last = all.size - 1
@@ -287,6 +337,7 @@ class MainActivity : AppCompatActivity() {
                 start.text = Radar.clock(all.first().time)
                 show(last)
                 updateWidgetStatus()
+                onForecast(fc)
             }
         }
     }
@@ -315,6 +366,7 @@ class MainActivity : AppCompatActivity() {
             stopLocation()
             map.me = null
             updateLiveUi()
+            updateMood()
             return
         }
         withLocationPermission { ok ->
@@ -375,6 +427,7 @@ class MainActivity : AppCompatActivity() {
         map.meAccuracy = if (l.hasAccuracy()) (l.accuracy / Radar.METERS_PER_PX).toFloat() else 0f
         map.me = p
         if (!centred) { centred = true; map.focus(p) }
+        updateMood()
     }
 
     @SuppressLint("MissingPermission")
@@ -410,6 +463,88 @@ class MainActivity : AppCompatActivity() {
         map.pin = p?.let { Radar.toMap(it.first, it.second) }
         pinStatus.text = if (p == null) getString(R.string.pin_none) else getString(R.string.pin_set, p.first, p.second)
         pinRemove.visibility = if (p == null) View.GONE else View.VISIBLE
+        updateMood()
+    }
+
+    // --- weather theme ---------------------------------------------------------------------
+
+    private fun onForecast(fc: Weather.Forecast?) {
+        if (fc != null) forecast = fc
+        forecastFailed = fc == null
+        updateMood()
+    }
+
+    /** Where the weather matters: your live location if it's on, else your pin, else the whole island. */
+    private fun focus(): Pair<Double, Double>? {
+        val l = fix
+        if (Prefs.showLocation(this) && l != null && Radar.onMap(l.latitude, l.longitude)) return l.latitude to l.longitude
+        return Prefs.pin(this)
+    }
+
+    /** Re-picks the sky from the forecast, the latest radar frame and where you are. */
+    private fun updateMood() {
+        if (!::sky.isInitialized) return
+        val fc = forecast
+        val pixels = radarPixels
+        if (fc == null && pixels == null) {
+            if (forecastFailed) { skyTitle.setText(R.string.offline); skyDetail.text = "" }
+            return
+        }
+        val at = focus()
+        val area = if (fc != null && at != null) Weather.nearest(fc.areas, at.first, at.second) else null
+        val forecastSky = area?.let { Weather.classify(it.text) } ?: fc?.let { Weather.overall(it.areas) }
+        val raining = pixels?.let {
+            if (at == null) {
+                Weather.rainCover(it, radarW, radarH) >= Weather.RAIN_ANYWHERE
+            } else {
+                val s = radarW.toFloat() / Radar.MAP_W
+                val r = (RAIN_RADIUS_M / Radar.METERS_PER_PX).toFloat() * s
+                Weather.rainCover(it, radarW, radarH, Radar.mapX(at.second) * s, Radar.mapY(at.first) * s, r) >= Weather.RAIN_NEAR
+            }
+        }
+        val m = Weather.Mood(Weather.decide(forecastSky, raining), Weather.isNight(ZonedDateTime.now(Radar.SGT)), area, fc?.period)
+        val title = when (m.sky) {
+            Weather.Sky.FAIR -> if (m.night) R.string.sky_fair_night else R.string.sky_fair_day
+            Weather.Sky.CLOUDY -> R.string.sky_cloudy
+            Weather.Sky.RAIN -> if (at != null) R.string.sky_rain_near else R.string.sky_rain_map
+            Weather.Sky.STORM -> R.string.sky_storm
+            Weather.Sky.HAZE -> R.string.sky_haze
+        }
+        skyTitle.setText(title)
+        skyDetail.text = when {
+            area != null -> getString(R.string.sky_detail, area.name, Weather.label(area.text))
+            fc != null -> getString(R.string.sky_detail_island, Weather.label(commonest(fc.areas)))
+            else -> getString(R.string.sky_no_forecast)
+        }
+        findViewById<View>(R.id.weather).contentDescription = "${skyTitle.text}. ${skyDetail.text}"
+        setMood(m)
+    }
+
+    private fun commonest(areas: List<Weather.Area>) =
+        areas.groupingBy { it.text }.eachCount().maxByOrNull { it.value }?.key ?: ""
+
+    private fun setMood(m: Weather.Mood, animate: Boolean = true) {
+        val prev = mood
+        mood = m
+        if (prev != null && prev.sky == m.sky && prev.night == m.night) return
+        sky.setMood(m, animate)
+        skyIcon.setImageResource(when (m.sky) {
+            Weather.Sky.FAIR -> if (m.night) R.drawable.ic_sky_moon else R.drawable.ic_sky_sun
+            Weather.Sky.CLOUDY -> R.drawable.ic_sky_cloud
+            Weather.Sky.RAIN -> R.drawable.ic_sky_rain
+            Weather.Sky.STORM -> R.drawable.ic_sky_storm
+            Weather.Sky.HAZE -> R.drawable.ic_sky_haze
+        })
+        val p = Weather.palette(m.sky, m.night)
+        scrim.setBackgroundColor(p.top)
+        // Tint the playback controls to match the sky.
+        val accent = ColorStateList.valueOf(p.accent)
+        seek.thumbTintList = accent
+        seek.trackActiveTintList = accent
+        seek.haloTintList = ColorStateList.valueOf(p.accent and 0x33FFFFFF)
+        play.iconTint = accent
+        play.backgroundTintList = ColorStateList.valueOf(p.accent and 0x29FFFFFF)
+        progress.setIndicatorColor(p.accent)
     }
 
     private fun snack(res: Int) = Snackbar.make(root, res, Snackbar.LENGTH_LONG).show()
